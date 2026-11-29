@@ -3,7 +3,7 @@
 Google Scholar RSS Feed Generator
 
 Generates RSS feeds from Google Scholar author profiles or search queries.
-Works on Windows, macOS, and Linux.
+Uses SeleniumBase for browser automation to avoid rate limiting.
 """
 
 import argparse
@@ -16,33 +16,30 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
 try:
-    import requests
+    from seleniumbase import SB
     from bs4 import BeautifulSoup
 except ImportError:
     print("Missing dependencies. Install with:")
-    print("  pip install requests beautifulsoup4")
+    print("  pip install seleniumbase beautifulsoup4")
     print("Or:")
-    print("  uv pip install requests beautifulsoup4")
+    print("  uv add seleniumbase beautifulsoup4")
     sys.exit(1)
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept-Language": "en-US,en;q=0.9",
-}
 
-
-def get_scholar_author_publications(author_id: str) -> list[dict]:
+def get_scholar_author_publications(author_id: str) -> dict | None:
     """Fetch publications from a Google Scholar author profile."""
     url = f"https://scholar.google.com/citations?user={author_id}&hl=en&sortby=pubdate"
 
     try:
-        response = requests.get(url, headers=HEADERS, timeout=30)
-        response.raise_for_status()
-    except requests.RequestException as e:
+        with SB(uc=True, headless=True) as sb:
+            sb.open(url)
+            sb.sleep(2)
+            html = sb.get_page_source()
+    except Exception as e:
         print(f"Error fetching author profile: {e}")
-        return []
+        return None
 
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     publications = []
 
     for row in soup.select("tr.gsc_a_tr"):
@@ -79,19 +76,21 @@ def get_scholar_author_publications(author_id: str) -> list[dict]:
     return {"author": author_name, "publications": publications}
 
 
-def search_scholar(query: str, num_results: int = 20) -> list[dict]:
+def search_scholar(query: str, num_results: int = 20) -> dict | None:
     """Search Google Scholar for papers matching a query."""
     encoded_query = urllib.parse.quote(query)
     url = f"https://scholar.google.com/scholar?q={encoded_query}&hl=en&num={num_results}"
 
     try:
-        response = requests.get(url, headers=HEADERS, timeout=30)
-        response.raise_for_status()
-    except requests.RequestException as e:
+        with SB(uc=True, headless=True) as sb:
+            sb.open(url)
+            sb.sleep(2)
+            html = sb.get_page_source()
+    except Exception as e:
         print(f"Error searching Scholar: {e}")
-        return []
+        return None
 
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     results = []
 
     for item in soup.select("div.gs_ri"):
@@ -205,8 +204,8 @@ class RSSHandler(SimpleHTTPRequestHandler):
                 return
 
             data = get_scholar_author_publications(author_id)
-            if not data:
-                self.send_error(500, "Failed to fetch author data")
+            if data is None:
+                self.send_error(503, "Failed to fetch - try again")
                 return
 
             rss = generate_rss(data, "author")
@@ -219,8 +218,8 @@ class RSSHandler(SimpleHTTPRequestHandler):
                 return
 
             data = search_scholar(query)
-            if not data:
-                self.send_error(500, "Failed to search Scholar")
+            if data is None:
+                self.send_error(503, "Failed to search - try again")
                 return
 
             rss = generate_rss(data, "search")
@@ -316,26 +315,23 @@ Examples:
   python scholar_rss.py serve --port 8080
 
   # Generate RSS for an author (save to file)
-  python scholar_rss.py author qc6CJjYAAAAJ > hinton.xml
+  python scholar_rss.py author qc6CJjYAAAAJ -o hinton.xml
 
   # Generate RSS for a search query
-  python scholar_rss.py search "deep learning" > deep_learning.xml
+  python scholar_rss.py search "deep learning" -o deep_learning.xml
         """
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
-    # Serve command
     serve_parser = subparsers.add_parser("serve", help="Start RSS feed server")
     serve_parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")
     serve_parser.add_argument("--port", type=int, default=8080, help="Port to listen on (default: 8080)")
 
-    # Author command
     author_parser = subparsers.add_parser("author", help="Generate RSS for an author")
     author_parser.add_argument("author_id", help="Google Scholar author ID")
     author_parser.add_argument("-o", "--output", help="Output file (default: stdout)")
 
-    # Search command
     search_parser = subparsers.add_parser("search", help="Generate RSS for a search query")
     search_parser.add_argument("query", help="Search query")
     search_parser.add_argument("-n", "--num", type=int, default=20, help="Number of results")
